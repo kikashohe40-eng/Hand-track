@@ -1,0 +1,322 @@
+
+<h2 class="sr-only">Hand tracking drawing engine — index finger draws, two fingers erase, open palm clears all, fist pauses</h2>
+
+<style>
+#wrap{padding:1rem 0;display:flex;flex-direction:column;gap:12px;font-family:var(--font-sans)}
+#stage{position:relative;width:100%;background:#0a0a0a;border-radius:var(--border-radius-lg);overflow:hidden;border:0.5px solid var(--color-border-tertiary)}
+#video{display:block;width:100%;transform:scaleX(-1);opacity:0.8}
+#drawCanvas,#overlayCanvas{position:absolute;top:0;left:0;width:100%;height:100%}
+#overlayCanvas{pointer-events:none}
+#hud{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.65);color:#fff;font-size:13px;padding:5px 18px;border-radius:20px;pointer-events:none;white-space:nowrap}
+#badge{position:absolute;top:10px;right:10px;font-size:12px;font-weight:500;padding:5px 13px;border-radius:20px;pointer-events:none;display:none}
+#clearFlash{position:absolute;inset:0;background:rgba(255,255,255,0);pointer-events:none;border-radius:var(--border-radius-lg);transition:background 0.08s}
+#countdownRing{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:none;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+#countdownRing svg{transform:rotate(-90deg)}
+#countdownLabel{color:#fff;font-size:13px;font-weight:500;text-align:center;margin-top:4px}
+#guideEl{position:absolute;top:10px;left:10px;display:none;flex-direction:column;gap:5px;pointer-events:none}
+.gchip{background:rgba(0,0,0,0.62);color:#fff;font-size:11px;padding:3px 10px;border-radius:12px;display:flex;align-items:center;gap:6px}
+.gdot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+#loadover{position:absolute;inset:0;background:rgba(0,0,0,0.82);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#fff;border-radius:var(--border-radius-lg)}
+.spin{width:32px;height:32px;border:3px solid rgba(255,255,255,0.15);border-top-color:#fff;border-radius:50%;animation:sp 0.7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+#toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cb{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;flex-shrink:0;transition:transform 0.1s}
+.cb.on{border-color:var(--color-text-primary);transform:scale(1.25)}
+.div{width:0.5px;height:26px;background:var(--color-border-tertiary)}
+#startBtn{width:100%;padding:10px;font-size:15px;font-weight:500}
+#hint{font-size:13px;color:var(--color-text-secondary);text-align:center;margin:0;line-height:2}
+</style>
+
+<div id="wrap">
+  <div id="stage">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="drawCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <div id="clearFlash"></div>
+    <div id="hud">Start camera to begin</div>
+    <div id="badge"></div>
+    <div id="countdownRing">
+      <svg width="64" height="64" viewBox="0 0 64 64">
+        <circle cx="32" cy="32" r="28" fill="none" stroke="rgba(255,255,255,0.15)" stroke-width="5"/>
+        <circle id="cdArc" cx="32" cy="32" r="28" fill="none" stroke="#ff6b35" stroke-width="5" stroke-linecap="round"
+          stroke-dasharray="175.9" stroke-dashoffset="175.9"/>
+      </svg>
+      <div id="countdownLabel">Hold to clear</div>
+    </div>
+    <div id="guideEl">
+      <div class="gchip"><div class="gdot" style="background:#00e5ff"></div>1 finger = draw</div>
+      <div class="gchip"><div class="gdot" style="background:#ff4757"></div>2 fingers = erase</div>
+      <div class="gchip"><div class="gdot" style="background:#ff6b35"></div>Open palm = clear all (hold)</div>
+      <div class="gchip"><div class="gdot" style="background:#888"></div>Fist = pause</div>
+    </div>
+    <div id="loadover" style="display:none">
+      <div class="spin"></div>
+      <span id="loadmsg">Loading…</span>
+    </div>
+  </div>
+
+  <div id="toolbar">
+    <div class="cb on" data-c="#00e5ff" style="background:#00e5ff"></div>
+    <div class="cb" data-c="#ff4757" style="background:#ff4757"></div>
+    <div class="cb" data-c="#2ed573" style="background:#2ed573"></div>
+    <div class="cb" data-c="#ffa502" style="background:#ffa502"></div>
+    <div class="cb" data-c="#ff6b81" style="background:#ff6b81"></div>
+    <div class="cb" data-c="#a29bfe" style="background:#a29bfe"></div>
+    <div class="cb" data-c="#ffffff" style="background:#fff;border:1px solid #ccc"></div>
+    <div class="div"></div>
+    <span style="font-size:13px;color:var(--color-text-secondary)">Size</span>
+    <input type="range" id="sizeR" min="3" max="36" value="8" step="1" style="width:80px">
+    <span id="sizeV" style="font-size:13px;font-weight:500;min-width:20px">8</span>
+    <div class="div"></div>
+    <button id="undoBtn" style="font-size:13px"><i class="ti ti-arrow-back-up" aria-hidden="true"></i> Undo</button>
+    <button id="clearBtn" style="font-size:13px;margin-left:auto"><i class="ti ti-trash" aria-hidden="true"></i> Clear</button>
+  </div>
+
+  <button id="startBtn">Start Camera</button>
+  <p id="hint">
+    ☝ <strong>1 finger</strong> — draw &nbsp;·&nbsp;
+    ✌ <strong>2 fingers</strong> — erase &nbsp;·&nbsp;
+    ✋ <strong>open palm (hold 1.5s)</strong> — clear all &nbsp;·&nbsp;
+    ✊ <strong>fist</strong> — pause
+  </p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js"></script>
+<script>
+const video = document.getElementById('video');
+const drawCanvas = document.getElementById('drawCanvas');
+const overlayCanvas = document.getElementById('overlayCanvas');
+const dctx = drawCanvas.getContext('2d');
+const octx = overlayCanvas.getContext('2d');
+const hud = document.getElementById('hud');
+const badge = document.getElementById('badge');
+const loadover = document.getElementById('loadover');
+const loadmsg = document.getElementById('loadmsg');
+const startBtn = document.getElementById('startBtn');
+const clearBtn = document.getElementById('clearBtn');
+const undoBtn = document.getElementById('undoBtn');
+const sizeR = document.getElementById('sizeR');
+const sizeV = document.getElementById('sizeV');
+const stage = document.getElementById('stage');
+const guideEl = document.getElementById('guideEl');
+const clearFlash = document.getElementById('clearFlash');
+const countdownRing = document.getElementById('countdownRing');
+const cdArc = document.getElementById('cdArc');
+const countdownLabel = document.getElementById('countdownLabel');
+
+let color = '#00e5ff';
+let brushSize = 8;
+let prevX = null, prevY = null;
+let ready = false;
+let lastGesture = 'none';
+let strokeHistory = [];
+let currentStroke = null;
+
+const CLEAR_HOLD_MS = 1500;
+const ARC_FULL = 175.9;
+let palmHoldStart = null;
+let clearTriggered = false;
+
+function resize() {
+  const w = stage.clientWidth;
+  const h = video.videoHeight ? Math.round(w * video.videoHeight / video.videoWidth) : Math.round(w * 3/4);
+  stage.style.height = h + 'px';
+  [drawCanvas, overlayCanvas].forEach(c => { c.width = w; c.height = h; });
+  redrawHistory();
+}
+
+function redrawHistory() {
+  dctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  strokeHistory.forEach(s => paintStroke(s));
+}
+
+function paintStroke(s) {
+  if (!s.points || s.points.length < 2) return;
+  dctx.globalCompositeOperation = s.erase ? 'destination-out' : 'source-over';
+  dctx.strokeStyle = s.erase ? 'rgba(0,0,0,1)' : s.color;
+  dctx.lineWidth = s.erase ? s.size * 3.5 : s.size;
+  dctx.lineCap = 'round'; dctx.lineJoin = 'round';
+  dctx.beginPath();
+  dctx.moveTo(s.points[0].x, s.points[0].y);
+  for (let i = 1; i < s.points.length; i++) dctx.lineTo(s.points[i].x, s.points[i].y);
+  dctx.stroke();
+  dctx.globalCompositeOperation = 'source-over';
+}
+
+sizeR.addEventListener('input', () => { brushSize = parseInt(sizeR.value); sizeV.textContent = brushSize; });
+document.querySelectorAll('.cb').forEach(b => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.cb').forEach(x => { x.classList.remove('on'); x.style.borderColor='transparent'; });
+    b.classList.add('on'); b.style.borderColor='var(--color-text-primary)';
+    color = b.dataset.c;
+  });
+});
+clearBtn.addEventListener('click', () => { strokeHistory=[]; currentStroke=null; resize(); });
+undoBtn.addEventListener('click', () => { if(strokeHistory.length){ strokeHistory.pop(); redrawHistory(); } });
+
+function isUp(lms, tip, pip) { return lms[tip].y < lms[pip].y; }
+
+function detectGesture(lms) {
+  const idx   = isUp(lms, 8, 6);
+  const mid   = isUp(lms, 12, 10);
+  const rng   = isUp(lms, 16, 14);
+  const pnk   = isUp(lms, 20, 18);
+  const thumb = lms[4].x < lms[2].x;
+
+  if (idx && mid && rng && pnk) return 'clear';
+  if (idx && !mid && !rng && !pnk) return 'draw';
+  if (idx && mid && !rng && !pnk) return 'erase';
+  return 'pause';
+}
+
+function getMid(lms, W, H) {
+  return {
+    x: ((1-lms[8].x) + (1-lms[12].x)) / 2 * W,
+    y: (lms[8].y + lms[12].y) / 2 * H
+  };
+}
+
+function triggerClearAll() {
+  strokeHistory = []; currentStroke = null;
+  dctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  clearFlash.style.background = 'rgba(255,107,53,0.35)';
+  setTimeout(() => { clearFlash.style.background = 'rgba(255,255,255,0)'; }, 300);
+  countdownRing.style.display = 'none';
+  palmHoldStart = null; clearTriggered = true;
+}
+
+function setBadge(g) {
+  const styles = {
+    draw:  'background:rgba(0,229,255,0.85);color:#003',
+    erase: 'background:rgba(255,71,87,0.9);color:#fff',
+    clear: 'background:rgba(255,107,53,0.9);color:#fff',
+    pause: 'background:rgba(80,80,80,0.75);color:#fff'
+  };
+  const labels = { draw:'Drawing', erase:'Erasing', clear:'Clear all!', pause:'Paused' };
+  badge.style.cssText = `display:block;position:absolute;top:10px;right:10px;font-size:12px;font-weight:500;padding:5px 13px;border-radius:20px;pointer-events:none;${styles[g]}`;
+  badge.textContent = labels[g];
+}
+
+function onResults(r) {
+  if (!ready) return;
+  const W = overlayCanvas.width, H = overlayCanvas.height;
+  octx.clearRect(0, 0, W, H);
+
+  if (!r.multiHandLandmarks || r.multiHandLandmarks.length === 0) {
+    if (currentStroke) { strokeHistory.push(currentStroke); currentStroke = null; }
+    prevX = null; prevY = null;
+    palmHoldStart = null; clearTriggered = false;
+    countdownRing.style.display = 'none';
+    hud.textContent = 'No hand detected';
+    badge.style.display = 'none';
+    return;
+  }
+
+  const lms = r.multiHandLandmarks[0];
+  const gesture = detectGesture(lms);
+
+  if (gesture !== lastGesture) {
+    if (currentStroke) { strokeHistory.push(currentStroke); currentStroke = null; }
+    prevX = null; prevY = null;
+    if (gesture !== 'clear') { palmHoldStart = null; clearTriggered = false; countdownRing.style.display = 'none'; }
+    lastGesture = gesture;
+  }
+
+  const conns = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+  const skelColor = gesture==='draw' ? 'rgba(0,229,255,0.35)' : gesture==='erase' ? 'rgba(255,71,87,0.35)' : gesture==='clear' ? 'rgba(255,107,53,0.45)' : 'rgba(255,255,255,0.2)';
+  octx.strokeStyle = skelColor; octx.lineWidth = 1.5;
+  conns.forEach(([a,b]) => {
+    octx.beginPath();
+    octx.moveTo((1-lms[a].x)*W, lms[a].y*H);
+    octx.lineTo((1-lms[b].x)*W, lms[b].y*H);
+    octx.stroke();
+  });
+  lms.forEach((lm, i) => {
+    const x=(1-lm.x)*W, y=lm.y*H;
+    const isActive = gesture==='clear' || (gesture==='draw'&&i===8) || (gesture==='erase'&&(i===8||i===12));
+    octx.beginPath(); octx.arc(x,y,isActive?6:3,0,Math.PI*2);
+    octx.fillStyle = isActive ? (gesture==='draw'?'#00e5ff':gesture==='erase'?'#ff4757':'#ff6b35') : 'rgba(255,255,255,0.35)';
+    octx.fill();
+  });
+
+  setBadge(gesture);
+
+  if (gesture === 'clear') {
+    hud.textContent = 'Hold open palm to clear all!';
+    if (!palmHoldStart) { palmHoldStart = Date.now(); clearTriggered = false; }
+    const elapsed = Date.now() - palmHoldStart;
+    const progress = Math.min(elapsed / CLEAR_HOLD_MS, 1);
+
+    countdownRing.style.display = 'flex';
+    const offset = ARC_FULL - ARC_FULL * progress;
+    cdArc.setAttribute('stroke-dashoffset', offset.toFixed(1));
+    const remaining = Math.ceil((CLEAR_HOLD_MS - elapsed) / 1000);
+    countdownLabel.textContent = progress < 1 ? `Hold… ${remaining}s` : 'Cleared!';
+
+    if (progress >= 1 && !clearTriggered) triggerClearAll();
+    return;
+  }
+
+  countdownRing.style.display = 'none';
+  palmHoldStart = null; clearTriggered = false;
+
+  if (gesture === 'pause') { prevX=null; prevY=null; if(currentStroke){strokeHistory.push(currentStroke);currentStroke=null;} return; }
+
+  let tipX, tipY;
+  if (gesture === 'erase') {
+    const mp = getMid(lms, W, H);
+    tipX=mp.x; tipY=mp.y;
+    const er = brushSize * 2;
+    octx.beginPath(); octx.arc(tipX,tipY,er,0,Math.PI*2);
+    octx.strokeStyle='rgba(255,71,87,0.85)'; octx.lineWidth=2; octx.stroke();
+    octx.fillStyle='rgba(255,71,87,0.12)'; octx.fill();
+  } else {
+    tipX=(1-lms[8].x)*W; tipY=lms[8].y*H;
+    octx.beginPath(); octx.arc(tipX,tipY,brushSize/2+5,0,Math.PI*2);
+    octx.strokeStyle=color; octx.lineWidth=2; octx.stroke();
+  }
+
+  if (!currentStroke) currentStroke = { color, size: brushSize, erase: gesture==='erase', points:[] };
+
+  if (prevX !== null) {
+    const isErase = gesture==='erase';
+    dctx.globalCompositeOperation = isErase ? 'destination-out' : 'source-over';
+    dctx.strokeStyle = isErase ? 'rgba(0,0,0,1)' : color;
+    dctx.lineWidth = isErase ? brushSize*3.5 : brushSize;
+    dctx.lineCap='round'; dctx.lineJoin='round';
+    dctx.beginPath(); dctx.moveTo(prevX,prevY); dctx.lineTo(tipX,tipY); dctx.stroke();
+    dctx.globalCompositeOperation='source-over';
+    currentStroke.points.push({x:tipX,y:tipY});
+  } else {
+    currentStroke.points.push({x:tipX,y:tipY});
+  }
+  prevX=tipX; prevY=tipY;
+}
+
+startBtn.addEventListener('click', async () => {
+  startBtn.disabled=true; startBtn.textContent='Starting…';
+  loadover.style.display='flex'; loadmsg.textContent='Requesting camera…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}});
+    video.srcObject=stream;
+    await new Promise(res=>{video.onloadedmetadata=res;});
+    await video.play();
+    resize(); window.addEventListener('resize',resize);
+    loadmsg.textContent='Loading hand model…';
+    const hands = new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${f}`});
+    hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:0.65,minTrackingConfidence:0.55});
+    hands.onResults(onResults);
+    loadmsg.textContent='Warming up…';
+    const cam = new Camera(video,{onFrame:async()=>{if(video.readyState>=2)await hands.send({image:video});},width:640,height:480});
+    cam.start();
+    setTimeout(()=>{
+      ready=true; loadover.style.display='none'; startBtn.style.display='none';
+      guideEl.style.display='flex'; hud.textContent='Show your hand!'; resize();
+    },2200);
+  } catch(e) {
+    loadover.style.display='none'; startBtn.disabled=false; startBtn.textContent='Start Camera';
+    hud.textContent='Camera denied — allow access and retry';
+  }
+});
+</script>
